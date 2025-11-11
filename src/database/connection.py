@@ -3,21 +3,25 @@ from sqlalchemy.engine import Engine
 from typing import Optional
 from utils.config import get_database_url
 
-engine: Optional[Engine] = None
+from sqlalchemy import create_engine, MetaData
+from sqlalchemy.engine import Engine
+import os
+
+_engine: Engine = None
 metadata = MetaData()
-# fix it 
 
-def init_engine(url: Optional[str] = None, *, echo: bool = False) -> Engine:
-    global engine
-    if engine is None:
-        db_url = url or get_database_url()
-        engine = create_engine(db_url, future=True, echo=echo, pool_pre_ping=True)
-        metadata.bind = engine
-    return engine
-
+def init_engine(url: str = None, *, echo: bool = False) -> Engine:
+    global _engine, metadata
+    if _engine is None:
+        db_url = url or os.environ.get("DATABASE_URL")
+        if not db_url:
+            raise RuntimeError("DATABASE_URL must be set or pass url to init_engine()")
+        _engine = create_engine(db_url, future=True, echo=echo, pool_pre_ping=True)
+        metadata.bind = _engine
+    return _engine
 
 def get_engine() -> Engine:
-    global engine
-    if engine is None:
+    global _engine
+    if _engine is None:
         return init_engine()
-    return engine
+    return _engine
