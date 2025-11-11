@@ -1,85 +1,110 @@
+from uuid import UUID
 from sqlalchemy import select, insert, update, delete, and_
-from src.users.models import UsersModel, PlacesModel, FavoritesModel
 from src.database.execute import DBClient
-from src.users.schema import users
+from src.users.schema import users, favorites, places
+
+
+def _ensure_uuid(val):
+    if val is None:
+        return None
+    if isinstance(val, UUID):
+        return val
+    if isinstance(val, str):
+        try:
+            return UUID(val)
+        except Exception:
+            return val
+    return val
 
 
 class UsersQueries:
     def __init__(self):
-        self.db_client = DBClient()
+        self.db = DBClient()
+        self.users = users
+        self.favorites = favorites
+        self.places = places
 
     def login(self, email, password):
-        query = users.select().where(users.c.email == email)
-        row = self.db_client.execute_one(query)
+        query = select(self.users).where(self.users.c.email == email)
+        row = self.db.execute_one(query)
         if not row:
             return None, "no users found"
         return row, None
 
     def get_user(self, user_id):
-        query = users.select().where(users.c.id == user_id)
-        return self.db_client.execute_one(query)
+        user_id_val = _ensure_uuid(user_id)
+        query = select(self.users).where(self.users.c.id == user_id_val)
+        return self.db.execute_one(query)
 
     def get_user_by_email(self, email):
-        query = select(users).where(users.c.email == email)
-        return self.db_client.execute_one(query)
+        query = select(self.users).where(self.users.c.email == email)
+        return self.db.execute_one(query)
 
+    def get_user_by_name(self, name):
+        query = select(self.users).where(self.users.c.name == name)
+        return self.db.execute_one(query)
 
     def create_user(self, values):
-        query = insert(users).values(
+        query = insert(self.users).values(
             id=values.get("id"),
             name=values.get("name"),
             email=values.get("email"),
             password_hash=values.get("password_hash"),
             role=values.get("role", "user"),
-        ).returning(users)
-        return self.db_client.execute_commit(query)
+        ).returning(self.users)
+        return self.db.execute_commit(query)
 
     def create_favorite(self, values):
-        query = insert(self.Favorites).values(
+        query = insert(self.favorites).values(
             id=values.get("id"),
             user_id=values.get("user_id"),
             places_id=values.get("places_id"),
-        ).returning(self.Favorites)
-        return self.db_client.execute_commit(query)
-
+        ).returning(self.favorites)
+        return self.db.execute_commit(query)
 
     def update_user(self, user_id, data):
+        user_id_val = _ensure_uuid(user_id)
         values = {}
         for key in ("name", "email", "role", "password_hash"):
             if key in data:
                 values[key] = data[key]
 
-        query = update(users).where(users.c.id == user_id).values(**values).returning(users)
-        return self.db_client.execute_commit(query)
+        query = update(self.users).where(self.users.c.id == user_id_val).values(**values).returning(self.users)
+        return self.db.execute_commit(query)
 
     def remove_favorite(self, user_id, place_id):
-        query = delete(self.Favorites).where(
-            and_(self.Favorites.c.user_id == user_id, self.Favorites.c.places_id == place_id)
+        user_id_val = _ensure_uuid(user_id)
+        place_id_val = _ensure_uuid(place_id)
+        query = delete(self.favorites).where(
+            and_(self.favorites.c.user_id == user_id_val, self.favorites.c.places_id == place_id_val)
         )
-        return self.db_client.execute_all(query)
+        return self.db.execute_all(query)
 
     def get_favorites_rows_for_user(self, user_id, limit=None, offset=None):
-        query = select(self.Favorites).where(self.Favorites.c.user_id == user_id)
+        user_id_val = _ensure_uuid(user_id)
+        query = select(self.favorites).where(self.favorites.c.user_id == user_id_val)
         if limit:
             query = query.limit(limit)
         if offset:
             query = query.offset(offset)
-        return self.db_client.execute_all(query)
+        return self.db.execute_all(query)
 
     def get_favorite_places_for_user(self, user_id, limit=None, offset=None):
-        query = select(self.Places).select_from(
-            self.Favorites.join(self.Places, self.Favorites.c.places_id == self.Places.c.id)
-        ).where(self.Favorites.c.user_id == user_id)
+        user_id_val = _ensure_uuid(user_id)
+        query = select(self.places).select_from(
+            self.favorites.join(self.places, self.favorites.c.places_id == self.places.c.id)
+        ).where(self.favorites.c.user_id == user_id_val)
         if limit:
             query = query.limit(limit)
         if offset:
             query = query.offset(offset)
-        return self.db_client.execute_all(query)
+        return self.db.execute_all(query)
 
     def get_places_owned_by_user(self, user_id, limit=None, offset=None):
-        query = select(self.Places).where(self.Places.c.user_id == user_id)
+        user_id_val = _ensure_uuid(user_id)
+        query = select(self.places).where(self.places.c.user_id == user_id_val)
         if limit:
             query = query.limit(limit)
         if offset:
             query = query.offset(offset)
-        return self.db_client.execute_all(query)
+        return self.db.execute_all(query)

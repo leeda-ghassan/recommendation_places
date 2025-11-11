@@ -1,34 +1,31 @@
 from uuid import uuid4
-from werkzeug.security import generate_password_hash, check_password_hash
-from fastapi import HTTPException, status
-from sqlalchemy import select
+import bcrypt
 from sqlalchemy.exc import IntegrityError, OperationalError
+from flask import abort
 from src.users.queries import UsersQueries
-from src.database.execute import DBClient
-from src.users.schema import users
 from src.users.models import UserRequest
 
 
-class UsersService:
+def hash_password(password):
+    if isinstance(password, str):
+        password = password.encode("utf-8")
+    hashed = bcrypt.hashpw(password, bcrypt.gensalt())
+    if isinstance(hashed, bytes):
+        return hashed.decode("utf-8")
+    return str(hashed)
 
+
+def verify_password(plain_password, hashed_password):
+    if isinstance(plain_password, str):
+        plain_password = plain_password.encode("utf-8")
+    if isinstance(hashed_password, str):
+        hashed_password = hashed_password.encode("utf-8")
+    return bcrypt.checkpw(plain_password, hashed_password)
+
+
+class UsersService:
     def __init__(self):
         self.queries = UsersQueries()
-        self.db_client = DBClient()
-
-
-    def login(self, email, password):
-        users, error = self.queries.login(email, password)
-        if not users:
-            return error
-        return users
-
-    def register_user(self, user_name: email, password):
-        user_data: UserRequest = UserRequest (
-            name=user_name,
-            email=email,
-            password_hash=generate_password_hash(user_date.password),
-        )
-
 
     def _sanitize_row(self, row):
         if not row:
@@ -38,7 +35,6 @@ class UsersService:
         except Exception:
             data = {k: row[k] for k in row.keys()}
         data.pop("password_hash", None)
-
         if "id" in data and data["id"] is not None:
             data["id"] = str(data["id"])
         for k in ("created_at", "updated_at"):
@@ -47,58 +43,89 @@ class UsersService:
                     data[k] = data[k].isoformat()
                 except Exception:
                     data[k] = str(data[k])
-
         return data
 
+    def register_user(self, user_req):
+        if hasattr(user_req, "dict"):
+            data = user_req.dict(exclude_unset=True)
+        elif isinstance(user_req, dict):
+            data = user_req.copy()
+        else:
+            data = dict(getattr(user_req, "__dict__", {}))
+
+        password = data.pop("password", None)
+        if not password:
+            abort(400, description="password required")
+
+        hashed = hash_password(password)
+
+        values = {
+            "id": str(uuid4()),
+            "name": data.get("name"),
+            "email": data.get("email"),
+            "password_hash": hashed,
+            "role": data.get("role", "user"),
+        }
+
+        try:
+            row = self.queries.create_user(values)
+        except IntegrityError as exc:
+            abort(409, description=f"Integrity error: {str(exc)}")
+        except OperationalError as exc:
+            abort(500, description=f"Database error: {str(exc)}")
+        except Exception as exc:
+            abort(500, description=f"Unexpected error: {str(exc)}")
+
+        return self._sanitize_row(row)
+
+    def authenticate_user(self, identifier, password):
+        if not identifier or not password:
+            abort(400, description="identifier and password are required")
+
+        try:
+            row = self.queries.get_user_by_email(identifier)
+        except OperationalError:
+            abort(500, description="Database error")
+
+        if not row:
+            try:
+                row = self.queries.get_user_by_name(identifier)
+            except OperationalError:
+                abort(500, description="Database error")
+
+        if not row:
+            abort(401, description="Invalid credentials")
+
+        try:
+            stored_hash = row.get("password_hash") if hasattr(row, "get") else row["password_hash"]
+        except Exception:
+            abort(500, description="Malformed user record")
+
+        if not stored_hash or not verify_password(password, stored_hash):
+            abort(401, description="Invalid credentials")
+
+        return self._sanitize_row(row)
 
     def get_user_by_id(self, user_id):
         try:
             row = self.queries.get_user(user_id)
         except OperationalError as exc:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Database error: {str(exc)}")
+            abort(500, description=f"Database error: {str(exc)}")
 
         if not row:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+            abort(404, description="User not found")
         return self._sanitize_row(row)
-
-    def authenticate_user(self, identifier: str, password: str):
-        if not identifier or not password:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="identifier and password are required")
-
-        try: #find by email
-            row = self.queries.get_user_by_email(identifier)
-        except OperationalError:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Database error")
-        
-        if not row: #find by name if email doesn't work
-            try:
-                query = select(self.queries.Users).where(self.queries.Users.c.name == identifier)
-                row = self.db.execute_one(query)
-            except OperationalError:
-                raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Database error")
-
-        if not row:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
-        stored_hash = None
-        try:
-            stored_hash = row.get("password_hash") if hasattr(row, "get") else row["password_hash"]
-        except Exception:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Malformed user record")
-
-        if not stored_hash or not check_password_hash(stored_hash, password):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
-
-        return self._sanitize_row(row)
-
 
     def add_favorite(self, user_id, place_id):
-        values = {"id": uuid4(), "user_id": user_id, "places_id": place_id}
+        values = {"id": str(uuid4()), "user_id": str(user_id), "places_id": str(place_id)}
         try:
             fav_row = self.queries.create_favorite(values)
         except IntegrityError as exc:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Integrity error: {str(exc)}")
+            abort(409, description=f"Integrity error: {str(exc)}")
         except OperationalError as exc:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Database error: {str(exc)}")
+            abort(500, description=f"Database error: {str(exc)}")
+        except Exception as exc:
+            abort(500, description=f"Unexpected error: {str(exc)}")
 
         return self._sanitize_row(fav_row)
 
@@ -106,21 +133,22 @@ class UsersService:
         try:
             result = self.queries.remove_favorite(user_id, place_id)
         except OperationalError as exc:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Database error: {str(exc)}")
+            abort(500, description=f"Database error: {str(exc)}")
+        except Exception as exc:
+            abort(500, description=f"Unexpected error: {str(exc)}")
         return result
 
     def list_favorite_places(self, user_id, limit=None, offset=None):
         try:
             rows = self.queries.get_favorite_places_for_user(user_id, limit=limit, offset=offset)
         except OperationalError as exc:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Database error: {str(exc)}")
+            abort(500, description=f"Database error: {str(exc)}")
         out = []
         for r in rows or []:
             try:
                 d = dict(r)
             except Exception:
                 d = {k: r[k] for k in r.keys()}
-            # stringify id/created fields
             if "id" in d and d["id"] is not None:
                 d["id"] = str(d["id"])
             for k in ("created_at", "updated_at"):
@@ -136,8 +164,7 @@ class UsersService:
         try:
             rows = self.queries.get_places_owned_by_user(user_id, limit=limit, offset=offset)
         except OperationalError as exc:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Database error: {str(exc)}")
-
+            abort(500, description=f"Database error: {str(exc)}")
         out = []
         for r in rows or []:
             try:
